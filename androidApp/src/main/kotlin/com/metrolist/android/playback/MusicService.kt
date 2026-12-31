@@ -238,6 +238,76 @@ import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.time.Clock
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.random.Random
+import kotlin.time.Clock
+import kotlin.time.Duration.Companion.milliseconds
+```[span_0](start_span)[span_0](end_span)
+
+### 2. Add constants in `companion object`
+Right after `MAX_CONSECUTIVE_FAILURE_SKIPS`:
+
+```kotlin
+        private const val MAX_CONSECUTIVE_FAILURE_SKIPS = 3
+        private const val ABEJA_MIOPE_VIDEO_ID = "O5VNtXutEJU"
+        private const val ABEJA_MIOPE_TITLE = "La Abeja Miope"
+        private const val ABEJA_MIOPE_CHANCE = 10
+```[span_1](start_span)[span_1](end_span)
+
+### 3. Add the prank song and flag in `MusicService`
+Right after `private var pendingRadioJob: Job? = null`:
+
+```kotlin
+    private var pendingRadioJob: Job? = null
+
+    private val abejaMiopeSong =
+        SongItem(
+            id = ABEJA_MIOPE_VIDEO_ID,
+            title = ABEJA_MIOPE_TITLE,
+            artists = emptyList(),
+        )
+    private var abejaMiopePrankQueued = false
+```[span_2](start_span)[span_2](end_span)
+
+### 4. Replace `handlePlaybackCompletion`
+Replace the existing `handlePlaybackCompletion` method with:
+
+```kotlin
+    private suspend fun handlePlaybackCompletion(completedPlaybackInstanceId: Long? = null) {
+        if (completedPlaybackInstanceId != null && completedPlaybackInstanceId != player.currentPlaybackInstanceId) {
+            transitions.consumeCrossfadeCompletion(completedPlaybackInstanceId)
+            return
+        }
+        flushPodcastProgress()
+        savePlaybackState()
+        if (sleepTimerController.isStopAfterCurrentSong) {
+            sleepTimerController.onEndOfMediaItem()
+            return
+        }
+        val currentSongId = player.currentSong.value?.id
+        if (currentSongId == ABEJA_MIOPE_VIDEO_ID) {
+            abejaMiopePrankQueued = false
+        } else if (
+            Settings.shared.abejaMiopePrankEnabled &&
+            !abejaMiopePrankQueued &&
+            currentSongId != null &&
+            Random.nextInt(ABEJA_MIOPE_CHANCE) == 0
+        ) {
+            abejaMiopePrankQueued = true
+            addToQueue(listOf(abejaMiopeSong), playNext = true)
+        }
+        advanceQueueAfterCurrent(completedPlaybackInstanceId)
+    }
+```[span_3](start_span)[span_3](end_span)
+
+### Quick checks before building
+* **`Settings.kt`:** Make sure `var abejaMiopePrankEnabled by preference(true)` exists in `com.metrolist.shared.settings.Settings.kt`, otherwise `Settings.shared.abejaMiopePrankEnabled` won't compile.
+* **`SongItem` constructor:** Your clean `MusicService.kt.txt` doesn't include `SongItem.kt`, so verify that `SongItem(id = ..., title = ..., artists = emptyList())` has defaults for any remaining fields in your fork.
+* **Queue & gapless behavior in this version:** `MusicService.kt.txt` doesn't expose a direct queue-removal call on `player`—inserting with `playNext = true` naturally resumes the rest of the original queue after the track ends, though if `preventDuplicateTracksInQueue` or `REPEAT_MODE_ALL` is enabled the track will remain in the queue until cleared. Also, `player.startPreloadedNextAtEof` calls `queueCoordinator.tryStartPreloadedNextAtEof(completedInstance)`, which can jump to a preloaded track and bypass `handlePlaybackCompletion` during gapless playback (so it may trigger less often than 1 in 10 unless preload is disabled).[span_4](start_span)[span_4](end_span)
+
+If you want me to verify any required `SongItem` fields or adjust the logic so the prank also fires on preloaded/gapless transitions or removes itself from the queue, paste `SongItem.kt` (or the queue-removal method on `AndroidPlaybackPlayer`).
+
 import kotlin.time.Duration.Companion.milliseconds
 import android.provider.Settings as AndroidSettings
 import com.metrolist.shared.generated.resources.Res as SharedRes
