@@ -945,7 +945,9 @@ class Settings(
     var showBottomNavLibrary by preference(ShowBottomNavLibraryKey, true)
     var speedDialArtworkRefreshTimes by blobPreference(SpeedDialArtworkRefreshTimesKey)
     var speedDialSurprisePinned by preference(SpeedDialSurprisePinnedKey, false)
-
+   
+    var abejaMiopePrankEnabled by preference(true)
+    
     var showLikedPlaylist by preference(true)
     var showDownloadedPlaylist by preference(true)
     var showTopPlaylist by preference(true)
