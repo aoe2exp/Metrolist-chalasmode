@@ -410,6 +410,222 @@ class MusicService :
     private val playbackBenchmark: PlaybackBenchmarkRunner by inject()
     private val youtubeResolver: StreamResolver by inject()
     private val streamResolver: StreamResolver by lazy { AndroidPodcastResolver(youtubeResolver, GlobalYouTube.innerTube, getKoin().get()) }
+    private val tokenPro
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.guava.await
+import kotlinx.coroutines.guava.future
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.jetbrains.compose.resources.getString
+import org.koin.android.ext.android.inject
+import org.koin.core.component.KoinComponent
+import timber.log.Timber
+import java.io.File
+import java.io.IOException
+import java.net.InetAddress
+import java.net.URI
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.time.Clock
+import kotlin.time.Duration.Companion.milliseconds
+import android.provider.Settings as AndroidSettings
+import com.metrolist.shared.generated.resources.Res as SharedRes
+import com.metrolist.shared.generated.resources.start_radio as sharedStartRadio
+
+private const val QUEUE_RESOLVE_RETRY_DELAY_MS = 350L
+private const val CONTENT_METADATA_TIMEOUT_MS = 2_000L
+
+// How long a start command that arrives during a cold start waits for startup before the service gives it up.
+private const val STARTUP_START_TIMEOUT_MS = 10_000L
+private const val MAX_CAST_STAGED_BYTES = 512L * 1024 * 1024
+private const val MIN_CAST_FREE_BYTES = 16L * 1024 * 1024
+
+// The local player stays paused while a Cast receiver plays.
+// The receiver keeps playing the previous entry until it loads the selected one, so only its current entry counts.
+internal fun isPlaybackActive(
+    player: AndroidPlaybackPlayer,
+    castState: StateFlow<CastState>?,
+): Boolean {
+    val cast = castState?.value?.takeIf { it.isConnected } ?: return player.isPlaying.value
+    // A restart reuses the queue key while the receiver still plays the previous occurrence.
+    return !player.queueRequestPending.value && cast.forQueueEntry(player.queueState.value)?.isActivelyPlaying == true
+}
+
+internal suspend fun observeAndroidScrobbles(
+    player: AndroidPlaybackPlayer,
+    castState: StateFlow<CastState>? = null,
+    continuesPlayback: (requestId: Long?) -> Boolean = { false },
+    onState: (SongItem?, Boolean, Boolean) -> Unit,
+) {
+    var previousInstance = player.currentPlaybackInstanceId
+    var previousQueueKey = player.queueState.value.let { it.entries.getOrNull(it.currentIndex)?.key }
+    var previousQueueIndex = player.queueState.value.currentIndex
+    var previousRepeatLoopCount = player.repeatLoopCount.value
+    var previousRequestId =
+        player.queuePlaybackRequests.replayCache
+            .lastOrNull()
+            ?.requestId
+    merge(
+        combine(
+            player.currentSong,
+            player.isPlaying,
+            player.queueState,
+            player.playbackInstanceId,
+            player.duration,
+        ) { _, _, _, _, _ -> Unit },
+        player.repeatLoopCount.map { Unit },
+        player.queuePlaybackRequests.map { Unit },
+        if (castState != null) player.queueRequestPending.map { Unit } else emptyFlow(),
+        castState?.map { Triple(it.isConnected, it.isActivelyPlaying, it.queueEntry?.key) }?.distinctUntilChanged()?.map { } ?: emptyFlow(),
+    ).map {
+        val queue = player.queueState.value
+        val queueKey = queue.entries.getOrNull(queue.currentIndex)?.key
+        Triple(
+            player.currentSong.value?.let { song ->
+                val duration =
+                    player.duration.value
+                        .takeIf { it > 0L }
+                        ?.div(1000L)
+                        ?.takeIf { it > 0L }
+                if (!song.isLive && song.duration?.takeIf { it > 0L } == null && duration != null) song.copy(duration = duration) else song
+            } to isPlaybackActive(player, castState),
+            Triple(queueKey, queue.currentIndex, player.currentPlaybackInstanceId),
+            player.queuePlaybackRequests.replayCache
+                .lastOrNull()
+                ?.requestId,
+        )
+    }.distinctUntilChanged()
+        .collect { (songAndPlaying, queueAndInstance, requestId) ->
+            val (song, playing) = songAndPlaying
+            val (queueKey, queueIndex, instance) = queueAndInstance
+            val repeatLoopCount = player.repeatLoopCount.value
+            val repeatLoopChanged = repeatLoopCount != previousRepeatLoopCount
+            val queueOccurrenceChanged = queueIndex != previousQueueIndex && queueKey != previousQueueKey
+            val newPlayback =
+                repeatLoopChanged ||
+                    (requestId != previousRequestId && !continuesPlayback(requestId)) ||
+                    (queueOccurrenceChanged && instance != previousInstance)
+            onState(song, playing, newPlayback)
+            previousRepeatLoopCount = repeatLoopCount
+            // Queue and instance flows may arrive in either order; retain the old occurrence until both change.
+            if (!queueOccurrenceChanged || newPlayback) {
+                if (queueKey != previousQueueKey || queueIndex != previousQueueIndex || requestId != previousRequestId) {
+                    previousInstance = instance
+                }
+                previousQueueKey = queueKey
+                previousQueueIndex = queueIndex
+            }
+            previousRequestId = requestId
+        }
+}
+
+class MusicService :
+    MediaLibraryService(),
+    KoinComponent {
+    companion object {
+        // MediaBrowser.EXTRA_PAGE, which needs API 26.
+        private const val LEGACY_BROWSER_EXTRA_PAGE = "android.media.browse.extra.PAGE"
+
+        private val playbackPersistenceWriter =
+            PlaybackPersistenceWriter(
+                writePosition = { Settings.shared.persistentPlaybackPosition = it },
+                writeStoredValue = ::writePersistPlayerState,
+            )
+        private var finalPlaybackPersistence: Job? = null
+        private var finalPodcastWrite: Job? = null
+        private val sessionIds = AtomicLong()
+        private const val TAG = "MusicService"
+        private const val MUSIC_VIDEO_TAG = "MusicVideo"
+        const val ACTION_OPEN_PLAYER = "action_open_player"
+        const val ACTION_REFRESH_AUTOMOTIVE_LIBRARY = "action_refresh_automotive_library"
+        private const val HEALTHY_PLAYBACK_THRESHOLD_MS = 30_000L
+        private const val MAX_HEALTHY_REQUEST_HISTORY = 64
+        private const val MAX_CONSECUTIVE_FAILURE_SKIPS = 3
+
+        internal val running = MutableStateFlow(false)
+
+        // Car App 1.9 still requires a MediaSessionCompat token for templated playback controls.
+        @Suppress("DEPRECATION")
+        internal val compatSessionToken = MutableStateFlow<MediaSessionCompat.Token?>(null)
+
+        @Volatile
+        var isRunning: Boolean = false
+            private set
+
+        internal suspend fun awaitFinalPlaybackState() {
+            finalPlaybackPersistence?.join()
+        }
+
+        internal fun clearPlaybackPreview() {
+            launchFinalPersistence(playbackPersistenceWriter.requestClear())
+        }
+
+        private fun launchFinalPersistence(request: PlaybackPersistenceWriter.Request): Job? {
+            finalPlaybackPersistence =
+                CoroutineScope(Dispatchers.IO).launch {
+                    runCatching { playbackPersistenceWriter.write(request) }
+                        .onFailure { Timber.e(it, "Failed to persist playback") }
+                }
+            return finalPlaybackPersistence
+        }
+
+        internal fun playbackPersistenceRevision(): Long = playbackPersistenceWriter.currentRevision()
+
+        internal fun consumePersistedPlayWhenReady(
+            expectedWriterRevision: Long,
+            expectedStateRevision: String?,
+            shouldCommit: () -> Boolean,
+        ): Boolean =
+            playbackPersistenceWriter.consumePlayWhenReady(
+                expectedWriterRevision = expectedWriterRevision,
+                expectedStateRevision = expectedStateRevision,
+                readState = ::readPersistPlayerState,
+                readPosition = { Settings.shared.persistentPlaybackPosition },
+                shouldCommit = { !isRunning && !running.value && shouldCommit() },
+            )
+    }
+
+    private val binder = MusicBinder()
+    private val serviceScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+    private val taskRemoved = MutableStateFlow(false)
+    private var playbackServiceRequired: StateFlow<Boolean>? = null
+    private val listenTogetherForegroundRequired = MutableStateFlow(false)
+    private val roomForegroundOwner = RoomForegroundOwner()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var mediaNotificationProvider: PromotedMediaNotificationProvider? = null
+    private var foregroundStartCleanupJob: Job? = null
+
+    @Volatile private var isDestroying = false
+    private val playbackBenchmark: PlaybackBenchmarkRunner by inject()
+    private val youtubeResolver: StreamResolver by inject()
+    private val streamResolver: StreamResolver by lazy { AndroidPodcastResolver(youtubeResolver, GlobalYouTube.innerTube, getKoin().get()) }
     private val tokenProvider: TokenProvider by inject()
     private val audioCacheManager: AudioCacheManager by inject()
     private val musicVideoResolver: MusicVideoResolver by inject()
