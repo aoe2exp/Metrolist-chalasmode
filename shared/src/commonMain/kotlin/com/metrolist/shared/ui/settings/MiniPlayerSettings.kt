@@ -209,6 +209,12 @@ internal fun SettingsUiRegistryBuilder.registerMiniPlayerSettings(
                 checked = settings.miniPlayerContentBlur && blurAvailability != ContentBlurAvailability.UNSUPPORTED,
                 enabled = blurAvailability != ContentBlurAvailability.UNSUPPORTED,
             ) { settings.miniPlayerContentBlur = it }
+            switch(
+                id = "abejaMiopePrankEnabled",
+                title = stringResource(Res.string.chalas_mode),
+                description = stringResource(Res.string.chalas_mode_desc),
+                checked = settings.abejaMiopePrankEnabled,
+            ) { settings.abejaMiopePrankEnabled = it }
         }
         val resetTitle = stringResource(Res.string.mini_player_buttons_reset)
         group("buttons", stringResource(Res.string.mini_player_buttons)) {
