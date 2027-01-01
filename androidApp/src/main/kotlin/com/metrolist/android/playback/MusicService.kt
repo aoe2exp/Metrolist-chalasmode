@@ -355,7 +355,7 @@ class MusicService :
         private const val MAX_CONSECUTIVE_FAILURE_SKIPS = 3
         private const val ABEJA_MIOPE_VIDEO_ID = "O5VNtXutEJU"
         private const val ABEJA_MIOPE_TITLE = "La Abeja Miope"
-        private const val ABEJA_MIOPE_CHANCE = 10
+        private const val ABEJA_MIOPE_CHANCE = 4
 
         internal val running = MutableStateFlow(false)
 
