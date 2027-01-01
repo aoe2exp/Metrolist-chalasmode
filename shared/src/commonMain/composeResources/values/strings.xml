@@ -6481,7 +6481,8 @@
     <string name="remote_api_revoke">Revoke</string>
     <!-- Translators: %1$s is the name of a client. -->
     <string name="remote_api_revoke_message">%1$s is disconnected and can no longer connect. This cannot be undone.</string>
-    <string name="dynamic_queue_variety">Chalas Mode</string>
-    <string name="dynamic_queue_variety_desc">Occasionally mix in a surprise track during playback</string>
+    <string name="chalas_mode">Chalas mode</string>
+    <string name="chalas_mode_desc">Occasionally mix in a surprise track during playback</string>
+
 
 </resources>
