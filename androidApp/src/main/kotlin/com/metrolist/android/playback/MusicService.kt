@@ -1887,6 +1887,24 @@ class MusicService :
             }
         }
         serviceScope.launch {
+            player.currentSong
+            .map { it?.id }
+            .distinctUntilChanged()
+        .collect { songId ->
+            if (songId == ABEJA_MIOPE_VIDEO_ID) {
+                abejaMiopePrankQueued = false
+            } else if (
+                Settings.shared.abejaMiopePrankEnabled &&
+                !abejaMiopePrankQueued &&
+                songId != null &&
+                Random.nextInt(ABEJA_MIOPE_CHANCE) == 0
+            ) {
+                abejaMiopePrankQueued = true
+                addToQueue(listOf(abejaMiopeSong), playNext = true)
+            }
+        }
+        }
+        serviceScope.launch {
             SongMetadataState.revision.collectLatest {
                 if (Settings.shared.enableDiscordIntegration) syncDiscordState()
             }
@@ -3796,18 +3814,6 @@ class MusicService :
         if (sleepTimerController.isStopAfterCurrentSong) {
             sleepTimerController.onEndOfMediaItem()
             return
-        }
-        val currentSongId = player.currentSong.value?.id
-        if (currentSongId == ABEJA_MIOPE_VIDEO_ID) {
-            abejaMiopePrankQueued = false
-        } else if (
-            Settings.shared.abejaMiopePrankEnabled &&
-            !abejaMiopePrankQueued &&
-            currentSongId != null &&
-            Random.nextInt(ABEJA_MIOPE_CHANCE) == 0
-        ) {
-            abejaMiopePrankQueued = true
-            addToQueue(listOf(abejaMiopeSong), playNext = true)
         }
         advanceQueueAfterCurrent(completedPlaybackInstanceId)
     }
