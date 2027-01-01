@@ -578,12 +578,14 @@ class MusicService :
 
     private var pendingRadioJob: Job? = null
 
-    private val abejaMiopeSong =
+        private val abejaMiopeSong =
         SongItem(
             id = ABEJA_MIOPE_VIDEO_ID,
             title = ABEJA_MIOPE_TITLE,
             artists = emptyList(),
+            thumbnail = "https://i.ytimg.com/vi/$ABEJA_MIOPE_VIDEO_ID/hqdefault.jpg",
         )
+
     private var abejaMiopePrankQueued = false
 
     private val connectedAudioOutputs = mutableSetOf<Int>()
