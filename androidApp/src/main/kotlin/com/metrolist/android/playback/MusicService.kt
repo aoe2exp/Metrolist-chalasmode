@@ -586,7 +586,6 @@ class MusicService :
             thumbnail = "https://i.ytimg.com/vi/$ABEJA_MIOPE_VIDEO_ID/hqdefault.jpg",
             album = null,
         )
-    private var abejaMiopePrankQueued = false
 
     private val connectedAudioOutputs = mutableSetOf<Int>()
 
@@ -1887,22 +1886,30 @@ class MusicService :
             }
         }
         serviceScope.launch {
+            awaitPlaybackRestore()
             player.currentSong
-            .map { it?.id }
-            .distinctUntilChanged()
-        .collect { songId ->
-            if (songId == ABEJA_MIOPE_VIDEO_ID) {
-                abejaMiopePrankQueued = false
-            } else if (
-                Settings.shared.abejaMiopePrankEnabled &&
-                !abejaMiopePrankQueued &&
-                songId != null &&
-                Random.nextInt(ABEJA_MIOPE_CHANCE) == 0
-            ) {
-                abejaMiopePrankQueued = true
-                addToQueue(listOf(abejaMiopeSong), playNext = true)
-            }
-        }
+                .map { it?.id }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect { songId ->
+                    val nextIndex = (player.currentMediaItemIndex.value + 1).coerceAtLeast(0)
+                    val alreadyQueued = player.songQueue.value.drop(nextIndex).any { it.id == ABEJA_MIOPE_VIDEO_ID }
+                    if (
+                        songId != null &&
+                        songId != ABEJA_MIOPE_VIDEO_ID &&
+                        Settings.shared.abejaMiopePrankEnabled &&
+                        !alreadyQueued &&
+                        !AndroidListenTogetherManager.isGuestPlaybackLocked &&
+                        !AndroidDeviceConnect.manager.remote.isActive &&
+                        (
+                            PlaybackNetworkStateStore.current.connected ||
+                                audioCacheManager.getCachedPlaybackResource(abejaMiopeSong, touch = false) != null
+                        ) &&
+                        Random.nextInt(ABEJA_MIOPE_CHANCE) == 0
+                    ) {
+                        addToQueue(listOf(abejaMiopeSong), playNext = true)
+                    }
+                }
         }
         serviceScope.launch {
             SongMetadataState.revision.collectLatest {
