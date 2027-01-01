@@ -1893,7 +1893,9 @@ class MusicService :
                 .drop(1)
                 .collect { songId ->
                     val nextIndex = (player.currentMediaItemIndex.value + 1).coerceAtLeast(0)
-                    val alreadyQueued = player.songQueue.value.drop(nextIndex).any { it.id == ABEJA_MIOPE_VIDEO_ID }
+                    val alreadyQueued = player.songQueue.value
+                        .drop(nextIndex)
+                        .any { it.id == ABEJA_MIOPE_VIDEO_ID }
                     if (
                         songId != null &&
                         songId != ABEJA_MIOPE_VIDEO_ID &&
